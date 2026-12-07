@@ -180,8 +180,8 @@ class RuntimeMixin:
             seconds += int(spec.max_seconds)
             resources.update(resource.value for resource in spec.resources)
             breaks += {
-                "mine_ore": 640, "return_home": 640,
-                "tunnel_to": 128, "gather": 128,
+                "mine_ore": 640, "mine_ore_loop": 1536, "return_home": 640,
+                "tunnel_to": 128, "gather": 128, "build_blueprint": 128,
             }.get(opcode, 64)
         return min(3600, max(30, seconds)), min(4096, max(64, breaks)), tuple(sorted(resources))
 
@@ -1018,6 +1018,7 @@ class RuntimeMixin:
         opcode = str(getattr(item, "target", "") or "")
         keys = {
             "mine_ore": ("break_budget_per_mining_task", 640),
+            "mine_ore_loop": ("break_budget_per_mining_loop_task", 2048),
             "return_home": ("break_budget_per_return_task", 640),
             "tunnel_to": ("break_budget_per_tunnel_task", 128),
             "gather": ("break_budget_per_gather_task", 128),

@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import json
 import math
 import re
 import time
+from pathlib import Path
+
+from .blueprint_nbt import NBTParseError, parse_structure_nbt
 
 from .common import (
     ActionError,
@@ -177,33 +181,137 @@ class BuildingMixin:
             for (px, py, pz), item in sorted(cells.items(), key=lambda kv: (kv[0][1], kv[0][2], kv[0][0]))
         ]
 
+    async def _pick_scaffold_item(self, status, reserved: dict[str, int]) -> str:
+        """Pick a temporary scaffolding block that does not consume reserved blueprint materials."""
+        for candidate in ("minecraft:scaffolding", "minecraft:dirt", "minecraft:netherrack", "minecraft:cobblestone"):
+            have = self.item_count(status, candidate)
+            need = int(reserved.get(candidate, 0))
+            if have - need >= 2:
+                return candidate
+        return ""
+
+    async def _raise_scaffold_for_y(
+        self,
+        target_y: int,
+        reserved: dict[str, int],
+        blueprint_coords: set[tuple[int, int, int]],
+        scaffold_positions: list[tuple[int, int, int]],
+    ) -> bool:
+        """Pillar up with temporary scaffolding until target_y is within comfortable reach."""
+        for _ in range(6):
+            status = await self.status()
+            cur = self._coords(status)
+            if cur is None or target_y - cur[1] <= 3.2:
+                return True
+            item = await self._pick_scaffold_item(status, reserved)
+            if not item:
+                return False
+            px, py, pz = int(math.floor(cur[0])), int(math.floor(cur[1])), int(math.floor(cur[2]))
+            if (px, py, pz) in blueprint_coords:
+                return False
+            placed = False
+            placer = getattr(self, "_place_underfoot", None)
+            if callable(placer):
+                placed = bool(await placer(item))
+            if not placed:
+                return False
+            scaffold_positions.append((px, py, pz))
+        return True
+
+    async def _cleanup_scaffolding(
+        self,
+        scaffold_positions: list[tuple[int, int, int]],
+        blueprint_coords: set[tuple[int, int, int]],
+    ) -> int:
+        """Remove temporary scaffolding blocks top-down without touching blueprint blocks."""
+        removed = 0
+        for sx, sy, sz in reversed(scaffold_positions):
+            if (sx, sy, sz) in blueprint_coords:
+                continue
+            try:
+                await self._run("mine_at", {"x": sx, "y": sy, "z": sz}, seconds=6)
+                removed += 1
+            except Exception:
+                continue
+        return removed
+
     async def build_blueprint(
         self,
         blueprint=None,
-        x=0,
-        y=64,
-        z=0,
+        x=None,
+        y=None,
+        z=None,
         name="",
         check_only=False,
         skip_positions=None,
+        layers=None,
+        palette=None,
+        blocks=None,
+        nbt_path="",
+        nbt_base64="",
+        use_scaffolding=True,
+        verify_visual=False,
     ):
-        """L2: Layer-by-layer structured blueprint builder with pre-flight material check."""
+        """L2: Layer-by-layer structured blueprint builder (.json / .nbt) with scaffolding & visual verification."""
+        status = await self.status()
+        if x is None or y is None or z is None:
+            cur = self._coords(status)
+            if cur is None:
+                origin_x, origin_y, origin_z = int(x or 0), int(y or 64), int(z or 0)
+            else:
+                origin_x = int(x) if x is not None else int(math.floor(cur[0])) + 2
+                origin_y = int(y) if y is not None else int(math.floor(cur[1]))
+                origin_z = int(z) if z is not None else int(math.floor(cur[2]))
+        else:
+            origin_x, origin_y, origin_z = int(x), int(y), int(z)
+
         spec = blueprint
+        if spec is None and (layers is not None or blocks is not None):
+            if blocks is not None:
+                spec = {"blocks": blocks}
+            else:
+                spec = {"layers": layers, "palette": palette or {}}
+
         bp_name = re.sub(r"[^a-zA-Z0-9_-]", "", str(name or "").strip())[:40]
-        if spec is None and bp_name:
-            from pathlib import Path
+        nbt_bytes: bytes | None = None
+        source_format = "json"
+
+        if str(nbt_base64 or "").strip():
+            try:
+                nbt_bytes = base64.b64decode(str(nbt_base64).strip())
+            except Exception as exc:
+                raise SkillError("nbt_base64 解码失败：" + str(exc)) from exc
+            source_format = "nbt"
+        elif str(nbt_path or "").strip():
+            candidate = Path(str(nbt_path).strip())
+            if not candidate.is_file() or candidate.suffix.lower() != ".nbt":
+                raise SkillError(f"找不到有效的 .nbt 蓝图文件：{nbt_path}")
+            nbt_bytes = candidate.read_bytes()
+            source_format = "nbt"
+        elif spec is None and bp_name:
             data_dir = None
             getter = getattr(self.plugin, "_plugin_data_dir", None)
             if callable(getter):
                 data_dir = Path(getter())
             if data_dir is not None:
-                bp_file = data_dir / "blueprints" / f"{bp_name}.json"
-                if bp_file.is_file():
-                    spec = bp_file.read_text(encoding="utf-8")
-        if spec is None:
-            raise SkillError("build_blueprint 需要提供 blueprint JSON 或已存在的蓝图 name")
+                nbt_file = data_dir / "blueprints" / f"{bp_name}.nbt"
+                json_file = data_dir / "blueprints" / f"{bp_name}.json"
+                if nbt_file.is_file():
+                    nbt_bytes = nbt_file.read_bytes()
+                    source_format = "nbt"
+                elif json_file.is_file():
+                    spec = json_file.read_text(encoding="utf-8")
 
-        blocks = self._parse_blueprint_spec(spec, int(x), int(y), int(z))
+        if nbt_bytes is not None:
+            try:
+                parsed_blocks = parse_structure_nbt(nbt_bytes, origin_x, origin_y, origin_z)
+            except NBTParseError as exc:
+                raise SkillError(str(exc)) from exc
+        elif spec is not None:
+            parsed_blocks = self._parse_blueprint_spec(spec, origin_x, origin_y, origin_z)
+        else:
+            raise SkillError("build_blueprint 需要提供 blueprint/layers/blocks、nbt_path/nbt_base64 或已存在的蓝图 name")
+
         skip = set()
         for item in (skip_positions or []):
             if isinstance(item, (list, tuple)) and len(item) >= 3:
@@ -211,12 +319,11 @@ class BuildingMixin:
                     skip.add((int(item[0]), int(item[1]), int(item[2])))
                 except (TypeError, ValueError):
                     continue
-        total_blocks = len(blocks)
-        todo = [row for row in blocks if (row[0], row[1], row[2]) not in skip]
+        total_blocks = len(parsed_blocks)
+        todo = [row for row in parsed_blocks if (row[0], row[1], row[2]) not in skip]
         required: dict[str, int] = {}
         for _px, _py, _pz, item in todo:
             required[item] = required.get(item, 0) + 1
-        status = await self.status()
         missing: dict[str, int] = {}
         for item, need in required.items():
             have = self.item_count(status, item)
@@ -226,12 +333,15 @@ class BuildingMixin:
             return {
                 "skill": "build_blueprint",
                 "name": bp_name or "inline",
+                "format": source_format,
+                "origin": [origin_x, origin_y, origin_z],
                 "check_only": True,
                 "total_blocks": total_blocks,
                 "remaining_blocks": len(todo),
                 "materials_required": required,
                 "materials_missing": missing,
                 "ready": not missing,
+                "goal_outcome": "fulfilled",
             }
         if missing:
             detail = "、".join(f"{k} 缺 {v}" for k, v in missing.items())
@@ -241,14 +351,22 @@ class BuildingMixin:
         placed = 0
         errors = []
         placed_positions = [list(pos) for pos in skip]
+        blueprint_coords = {(px, py, pz) for px, py, pz, _ in parsed_blocks}
+        scaffold_positions: list[tuple[int, int, int]] = []
+        scaffold_removed = 0
+        remaining_materials = dict(required)
         try:
             for px, py, pz, item in todo:
                 cur = self._coords(await self.status())
+                if use_scaffolding and cur is not None and py - cur[1] > 3.2:
+                    await self._raise_scaffold_for_y(py, remaining_materials, blueprint_coords, scaffold_positions)
+                    cur = self._coords(await self.status())
                 if cur is not None and math.dist(cur, (float(px) + 0.5, float(py) + 0.5, float(pz) + 0.5)) > 4.2:
                     await self.plugin._approach_target(px, py, pz, seconds=12, reach=3.5, allow_break=False)
                 try:
                     await self._run("place_at", {"x": px, "y": py, "z": pz, "item": item}, seconds=8)
                     placed += 1
+                    remaining_materials[item] = max(0, remaining_materials.get(item, 1) - 1)
                     placed_positions.append([px, py, pz])
                     self._mark(
                         "build_blueprint",
@@ -262,6 +380,8 @@ class BuildingMixin:
                     if len(errors) >= 6:
                         break
         finally:
+            if scaffold_positions:
+                scaffold_removed = await self._cleanup_scaffolding(scaffold_positions, blueprint_coords)
             if placed_positions:
                 xs = [p[0] for p in placed_positions]
                 ys = [p[1] for p in placed_positions]
@@ -275,14 +395,35 @@ class BuildingMixin:
                     )
                 except Exception:
                     pass
-        return {
+
+        visual_verification = None
+        if verify_visual and placed > 0:
+            try:
+                shot = await self._call("screenshot", {}, timeout=15)
+                visual_verification = {
+                    "captured": bool(shot and (shot.get("image") or shot.get("path") or shot.get("width"))),
+                    "width": shot.get("width") if isinstance(shot, dict) else None,
+                    "height": shot.get("height") if isinstance(shot, dict) else None,
+                    "path": shot.get("path") if isinstance(shot, dict) else None,
+                }
+            except Exception as exc:
+                visual_verification = {"captured": False, "error": str(exc)}
+
+        result = {
             "skill": "build_blueprint",
             "name": bp_name or "inline",
+            "format": source_format,
+            "origin": [origin_x, origin_y, origin_z],
             "requested": total_blocks,
             "already_placed": len(skip),
             "placed": placed,
+            "scaffolding_placed": len(scaffold_positions),
+            "scaffolding_removed": scaffold_removed,
             "errors": errors,
             "goal_outcome": "fulfilled" if placed == len(todo) and not errors else ("partial" if placed > 0 else "unmet"),
         }
+        if visual_verification is not None:
+            result["visual_verification"] = visual_verification
+        return result
 
     # -------------------------------------------------------------------- farm

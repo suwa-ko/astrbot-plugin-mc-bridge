@@ -965,3 +965,62 @@ class SurvivalOpsMixin:
             except Exception:
                 pass
         return {"skill": "trade_for", "item": item, "traded": traded, "offer": offer}
+
+    # ------------------------------------------------------------ base_routine
+    async def base_routine(
+        self,
+        harvest_crops=True,
+        stash=True,
+        sleep_if_night=True,
+        radius=16,
+        dry_run=False,
+    ):
+        """L2: One-shot base upkeep routine (harvest/replant crops, stash excess items, sleep if night)."""
+        status = await self.status()
+        dimension = str(status.get("dimension") or "").strip().lower()
+        can_sleep = bool(status.get("can_sleep")) and ("nether" not in dimension and "the_end" not in dimension)
+        planned = []
+        if harvest_crops:
+            planned.append("harvest_crops")
+        if stash:
+            planned.append("stash_items")
+        if sleep_if_night and can_sleep:
+            planned.append("sleep")
+        if dry_run:
+            return {
+                "skill": "base_routine",
+                "dry_run": True,
+                "planned_steps": planned,
+                "can_sleep": can_sleep,
+                "goal_outcome": "fulfilled",
+            }
+
+        results = {}
+        steps_run = []
+        if harvest_crops:
+            try:
+                results["farm"] = await self.farm(operation="both", radius=max(4, min(16, int(radius))), replant=True)
+                steps_run.append("harvest_crops")
+            except Exception as exc:
+                results["farm"] = {"skipped": True, "reason": str(exc)}
+
+        if stash:
+            try:
+                results["stash"] = await self.stash_items(radius=max(4, min(16, int(radius))))
+                steps_run.append("stash_items")
+            except Exception as exc:
+                results["stash"] = {"skipped": True, "reason": str(exc)}
+
+        if sleep_if_night and can_sleep:
+            try:
+                results["sleep"] = await self.find_and_sleep(source="home")
+                steps_run.append("sleep")
+            except Exception as exc:
+                results["sleep"] = {"skipped": True, "reason": str(exc)}
+
+        return {
+            "skill": "base_routine",
+            "steps_run": steps_run,
+            "results": results,
+            "goal_outcome": "fulfilled" if steps_run else "partial",
+        }

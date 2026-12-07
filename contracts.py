@@ -140,6 +140,9 @@ class L2Opcode(str, Enum):
     TUNNEL_TO = "tunnel_to"
     FARM_PLOT = "farm_plot"
     HUNT = "hunt"
+    STASH_ITEMS = "stash_items"
+    MINE_ORE_LOOP = "mine_ore_loop"
+    BASE_ROUTINE = "base_routine"
 
 
 # Kept explicit so the boundary is reviewable and testable.
@@ -178,6 +181,9 @@ L2_ONLY = frozenset({
     "tunnel_to",
     "farm_plot",
     "hunt",
+    "stash_items",
+    "mine_ore_loop",
+    "base_routine",
 })
 
 KERNEL_ONLY = frozenset({
@@ -325,6 +331,9 @@ L2_SPECS: dict[L2Opcode, L2Spec] = {
     L2Opcode.TUNNEL_TO: L2Spec(L2Opcode.TUNNEL_TO, frozenset({Resource.ACTOR, Resource.NAVIGATION}), 600),
     L2Opcode.FARM_PLOT: L2Spec(L2Opcode.FARM_PLOT, frozenset({Resource.ACTOR, Resource.NAVIGATION, Resource.INVENTORY}), 600),
     L2Opcode.HUNT: L2Spec(L2Opcode.HUNT, frozenset({Resource.ACTOR, Resource.NAVIGATION, Resource.INVENTORY}), 600),
+    L2Opcode.STASH_ITEMS: L2Spec(L2Opcode.STASH_ITEMS, frozenset({Resource.ACTOR, Resource.NAVIGATION, Resource.CONTAINER, Resource.INVENTORY}), 300),
+    L2Opcode.MINE_ORE_LOOP: L2Spec(L2Opcode.MINE_ORE_LOOP, frozenset({Resource.ACTOR, Resource.NAVIGATION, Resource.CONTAINER, Resource.INVENTORY}), 3600),
+    L2Opcode.BASE_ROUTINE: L2Spec(L2Opcode.BASE_ROUTINE, frozenset({Resource.ACTOR, Resource.NAVIGATION, Resource.CONTAINER, Resource.INVENTORY}), 600),
 }
 
 L1_OPCODE_NAMES = frozenset(opcode.value for opcode in L1Opcode)

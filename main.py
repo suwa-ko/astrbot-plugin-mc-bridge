@@ -644,8 +644,8 @@ class McBridgePlugin(RuntimeMixin, Star):
             "mc_memory 查询/记录地点（模型只看到 place_ref 和安全标签，精确坐标由本地回执卡片显示）；"
             "mc_goto 支持 place_ref 导航；mc_protect 管理保护区域；mc_screenshot 只在确实需要看画面时使用。"
             "多步骤任务优先用 mc_plan 一次提交 steps 数组，按顺序执行，完成或失败后统一通知；只在需要单独控制某一步时用 mc_task_start。mc_task_start 的 opcode 支持 mine_ore(resource,count,return_home)（煤/铁/铜/金/红石/青金石/钻石/绿宝石，深层矿会自动向下挖）、gather(resource,count)、craft(item,count)、smelt(item,count)、"
-            "container_transfer(items 或 item,count,direction,x,y,z)、build(pattern,material,x,y,z,length,width,height,direction)、"
-            "farm(operation,count,radius,replant)、farm_plot(operation,plot,radius,count,crop,cells,mask,origin,replant,dry_run)（支持不规则格子集合）、sleep(source,remember)、combat(target,max_seconds,retreat_health)、hunt(target,count,radius,max_seconds,return_home,cook)、"
+            "container_transfer(items 或 item,count,direction,x,y,z)、stash_items(categories,radius,keep_cobble,dry_run)（语义分类收纳箱子）、build(pattern,material,x,y,z,length,width,height,direction)、build_blueprint(blueprint/layers+palette/nbt_path/name,x,y,z,check_only,use_scaffolding,verify_visual)（结构化/.nbt蓝图逐层建造）、"
+            "farm(operation,count,radius,replant)、farm_plot(operation,plot,radius,count,crop,cells,mask,origin,replant,dry_run)（支持不规则格子集合）、base_routine(harvest_crops,stash,sleep_if_night,dry_run)（基地一键例行维护）、mine_ore_loop(resource,count,max_cycles,stash_at_home)（多轮挖矿-回家-收纳-补给循环）、sleep(source,remember)、combat(target,max_seconds,retreat_health)、hunt(target,count,radius,max_seconds,return_home,cook)、"
             "explore(goal,max_seconds,max_distance)、return_to(target_pos)、return_home(reach)、tunnel_to(target_pos,max_distance,reach)、resupply(...)、trade_for(item,count,radius)；"
             "params_json 传 JSON 对象，不确定时先用 dry_run=true 预览。"
             "mc_task_status 查看进度、mc_task_cancel 取消任务。"
@@ -4159,7 +4159,7 @@ class McBridgePlugin(RuntimeMixin, Star):
         """启动一个 L1/L2 技能任务，返回 task_id；参数用 JSON 对象传入。
 
         Args:
-            opcode(string): mine_ore(resource,count,return_home)（煤/铁/铜/金/红石/青金石/钻石/绿宝石，深层矿自动下挖）、gather(resource,count)、craft(item,count)、smelt(item,count)、container_transfer(items 或 item,count,direction,x,y,z)、build(pattern,material,x,y,z,length,width,height,direction)、farm(operation,count,radius,replant)、farm_plot(operation,plot,radius,count,crop,cells,mask,origin,replant,dry_run)、hunt(target,count,radius,max_seconds,return_home,cook)、sleep(source,remember)、combat(target,max_seconds,retreat_health)、explore(goal,max_seconds,max_distance)、return_to(target_pos)、return_home(reach)、tunnel_to(target_pos,max_distance,reach)、resupply(...)、trade_for(item,count,radius)；auto 表示按文本分类；resume 表示恢复检查点任务。
+            opcode(string): mine_ore(resource,count,return_home)（煤/铁/铜/金/红石/青金石/钻石/绿宝石，深层矿自动下挖）、mine_ore_loop(resource,count,max_cycles,stash_at_home)（多轮自主挖矿-回家-分类收纳-补给循环）、gather(resource,count)、craft(item,count)、smelt(item,count)、container_transfer(items 或 item,count,direction,x,y,z)、stash_items(categories,radius,keep_cobble,dry_run)（语义分类自动收纳）、build(pattern,material,x,y,z,length,width,height,direction)、build_blueprint(blueprint/layers+palette/nbt_path/name,x,y,z,check_only,use_scaffolding,verify_visual)（JSON/.nbt 蓝图建造）、farm(operation,count,radius,replant)、farm_plot(operation,plot,radius,count,crop,cells,mask,origin,replant,dry_run)、base_routine(harvest_crops,stash,sleep_if_night,dry_run)（基地日常维护）、hunt(target,count,radius,max_seconds,return_home,cook)、sleep(source,remember)、combat(target,max_seconds,retreat_health)、explore(goal,max_seconds,max_distance)、return_to(target_pos)、return_home(reach)、tunnel_to(target_pos,max_distance,reach)、resupply(...)、trade_for(item,count,radius)；auto 表示按文本分类；resume 表示恢复检查点任务。
             params_json(string): 技能参数JSON；auto 模式用 {"text":"砍8个木头"}。
             priority(int): 0紧急、10主人、20普通、30自主、40后台。
             dry_run(bool): 只校验并返回资源/时限预览，不加入队列。

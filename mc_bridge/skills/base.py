@@ -89,6 +89,10 @@ class SkillsBaseMixin:
             "find_and_sleep": self.find_and_sleep,
             "return_home": self.return_home,
             "tunnel_to": self.tunnel_to,
+            "build_blueprint": self.build_blueprint,
+            "stash_items": self.stash_items,
+            "mine_ore_loop": self.mine_ore_loop,
+            "base_routine": self.base_routine,
         }
 
     def validate_params(self, name, params=None):
@@ -244,6 +248,27 @@ class SkillsBaseMixin:
                 raise SkillError("战斗时限必须在5-120秒")
             if not 1 <= int(normalized.get("retreat_health", 8)) <= 20:
                 raise SkillError("撤退血量必须在1-20")
+        if name == "mine_ore_loop":
+            resource = RESOURCE_ALIASES.get(str(normalized.get("resource", "diamond")).strip().lower(), str(normalized.get("resource", "diamond")).strip().lower())
+            if resource not in ORE_QUERIES:
+                raise SkillError("mine_ore_loop 仅支持矿石类型（coal/iron/copper/gold/redstone/lapis/diamond/emerald）")
+            normalized["resource"] = resource
+            if not 1 <= int(normalized.get("count", 32)) <= 256:
+                raise SkillError("循环挖矿目标数量必须在1-256")
+            if not 1 <= int(normalized.get("max_cycles", 4)) <= 8:
+                raise SkillError("循环挖矿轮数必须在1-8")
+            if not 60 <= int(normalized.get("max_seconds", 1800)) <= 3600:
+                raise SkillError("循环挖矿时限必须在60-3600秒")
+        if name == "stash_items":
+            if not 4 <= int(normalized.get("radius", 16)) <= 16:
+                raise SkillError("收纳搜索半径必须在4-16")
+            if not 0 <= int(normalized.get("keep_cobble", 64)) <= 256:
+                raise SkillError("keep_cobble 必须在0-256")
+            if not 0 <= int(normalized.get("keep_torches", 16)) <= 64:
+                raise SkillError("keep_torches 必须在0-64")
+        if name == "base_routine":
+            if not 4 <= int(normalized.get("radius", 16)) <= 16:
+                raise SkillError("基地例行半径必须在4-16")
         return name, normalized
 
     async def run(self, name, params=None):

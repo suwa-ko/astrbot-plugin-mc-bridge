@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.0
+
+- **实机验收热修（`build_blueprint` 技能注册与易用性增强）**：
+  - 修复 `build_blueprint` 未注册到 `VanillaSkills.handlers()` 导致 `mc_task_start` 报 `未知技能：build_blueprint` 的问题；同步支持 LLM 直接在顶层传入 `layers` / `palette` / `blocks` 与省略原点 `x/y/z`（自动取玩家身旁坐标）。
+- **方向 A：基地管家与多轮自主挖矿循环**：
+  - **语义分类自动收纳（`stash_items`）**：新增 `classify_item_category()` 将背包多余物品按 `ores` / `food` / `building` / `tools` / `misc` 语义归类，保留必要工具、护甲、火把、食物与圆石储备，自动记忆并复用本地 `storage_chest` 坐标（不向模型泄露坐标）。
+  - **多轮自主挖矿循环（`mine_ore_loop`）**：串联 `mine_ore` → `return_home` → `stash_items` → `resupply` → 复用 `mine_shaft` 再次下矿，支持单任务最高 256 颗矿石 / 8 轮 / 3600 秒自主长循环。
+  - **基地一键日常维护（`base_routine`）**：串联成熟作物收割补种、多余物资分类收纳与夜晚自动回床睡觉，支持 `dry_run` 预览。
+- **方向 B：`.nbt` 原生结构蓝图、临时脚手架与视觉验收**：
+  - 新增零依赖纯 Python Minecraft Structure Block `.nbt` 解析器（`mc_bridge/skills/blueprint_nbt.py`），`build_blueprint` 原生支持 `nbt_path`、`nbt_base64` 以及 `<plugin_data>/blueprints/<name>.nbt`。
+  - `build_blueprint` 新增 `use_scaffolding=true` 自动临时脚手架垫高与建造后自顶向下自动拆除清理，以及 `verify_visual=true` 建后自动截图验收挂钩。
+
 ## 2.2.0
 
 - **P2 Coach 半自动灰度进化与成功率仪表盘（Plugin `2.2.0`）**：

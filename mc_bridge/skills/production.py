@@ -10,6 +10,7 @@ import time
 
 from .common import (
     ActionError,
+    CONTAINER_BLOCKS_QUERY,
     CROP_BLOCKS,
     CROP_SPECS,
     DEEP_ORE_LAYERS,
@@ -765,5 +766,253 @@ class ProductionMixin:
         result = await self.transfer(item, count, direction=direction, x=x, y=y, z=z, close=close)
         result["skill"] = "transfer_item"
         return result
+
+    @staticmethod
+    def classify_item_category(item_id: str) -> str:
+        """Deterministically classify a Minecraft item ID into a semantic storage category."""
+        ident = str(item_id or "").strip().lower()
+        name = ident.split(":", 1)[-1] if ":" in ident else ident
+        if not name:
+            return "misc"
+        if ident in FOOD_NUTRITION or ident in RAW_FOOD_COOKING or any(
+            tok in name
+            for tok in (
+                "cooked_", "bread", "apple", "carrot", "potato", "beetroot",
+                "melon_slice", "berries", "stew", "soup", "steak", "porkchop",
+                "mutton", "chicken", "cod", "salmon", "cake", "cookie", "pie",
+                "pumpkin_pie", "dried_kelp", "honey_bottle",
+            )
+        ):
+            return "food"
+        if any(
+            name.endswith(suf)
+            for suf in (
+                "_pickaxe", "_axe", "_shovel", "_hoe", "_sword",
+                "_helmet", "_chestplate", "_leggings", "_boots",
+            )
+        ) or name in {
+            "shield", "bow", "crossbow", "arrow", "spectral_arrow", "tipped_arrow",
+            "bucket", "water_bucket", "lava_bucket", "milk_bucket", "torch",
+            "soul_torch", "flint_and_steel", "shears", "fishing_rod", "compass", "clock",
+        }:
+            return "tools"
+        if any(
+            tok in name
+            for tok in (
+                "diamond", "emerald", "netherite", "lapis", "redstone", "quartz",
+                "amethyst", "coal", "charcoal", "raw_iron", "raw_gold", "raw_copper",
+                "iron_ingot", "gold_ingot", "copper_ingot", "_ore", "_nugget", "_ingot",
+            )
+        ):
+            return "ores"
+        if any(
+            tok in name
+            for tok in (
+                "cobblestone", "stone", "deepslate", "dirt", "sand", "gravel",
+                "planks", "_log", "_wood", "glass", "brick", "_slab", "_stairs",
+                "_fence", "_wall", "terracotta", "concrete", "wool", "obsidian",
+                "scaffolding", "granite", "diorite", "andesite", "tuff", "calcite",
+                "basalt", "blackstone", "netherrack", "mud", "clay",
+            )
+        ):
+            return "building"
+        return "misc"
+
+    def _plan_stash_moves(
+        self,
+        status,
+        *,
+        categories=None,
+        keep_cobble=64,
+        keep_food_points=24,
+        keep_torches=16,
+    ) -> dict[str, list[dict]]:
+        """Group excess inventory items by category while keeping essential survival gear."""
+        allowed = None
+        if categories:
+            if isinstance(categories, str):
+                allowed = {c.strip().lower() for c in categories.split(",") if c.strip()}
+            elif isinstance(categories, (list, tuple, set)):
+                allowed = {str(c).strip().lower() for c in categories if str(c).strip()}
+        counts: dict[str, int] = {}
+        for row in self.inventory_items(status):
+            ident = str(row.get("id") or "").strip()
+            cnt = int(row.get("count", 0) or 0)
+            if ident and cnt > 0:
+                counts[ident] = counts.get(ident, 0) + cnt
+
+        keep_counts: dict[str, int] = {}
+        # Always keep tools, weapons, armor, shield, water bucket, bow & arrows.
+        for ident, cnt in counts.items():
+            name = ident.split(":", 1)[-1]
+            if (
+                any(name.endswith(s) for s in ("_pickaxe", "_axe", "_shovel", "_hoe", "_sword", "_helmet", "_chestplate", "_leggings", "_boots"))
+                or name in {"shield", "bow", "crossbow", "arrow", "water_bucket", "flint_and_steel", "shears"}
+            ):
+                keep_counts[ident] = cnt
+            elif name == "torch" and keep_torches > 0:
+                keep_counts[ident] = min(cnt, int(keep_torches))
+            elif ident == "minecraft:cobblestone" and keep_cobble > 0:
+                keep_counts[ident] = min(cnt, int(keep_cobble))
+
+        # Keep enough food up to keep_food_points (highest nutrition first).
+        food_left = max(0, int(keep_food_points))
+        if food_left > 0:
+            food_items = [
+                (int(FOOD_NUTRITION.get(ident, 0) or 0), ident, cnt)
+                for ident, cnt in counts.items()
+                if int(FOOD_NUTRITION.get(ident, 0) or 0) > 0
+            ]
+            food_items.sort(reverse=True)
+            for nutrition, ident, cnt in food_items:
+                if food_left <= 0:
+                    break
+                need = min(cnt, int(math.ceil(food_left / max(1, nutrition))))
+                keep_counts[ident] = max(keep_counts.get(ident, 0), need)
+                food_left -= need * nutrition
+
+        grouped: dict[str, list[dict]] = {}
+        for ident, cnt in sorted(counts.items()):
+            stash_cnt = cnt - keep_counts.get(ident, 0)
+            if stash_cnt <= 0:
+                continue
+            cat = self.classify_item_category(ident)
+            if allowed is not None and cat not in allowed:
+                continue
+            grouped.setdefault(cat, []).append({"item": ident, "count": stash_cnt})
+        return grouped
+
+    async def stash_items(
+        self,
+        categories=None,
+        radius=16,
+        keep_cobble=64,
+        keep_food_points=24,
+        keep_torches=16,
+        dry_run=False,
+    ):
+        """L2: Semantically sort and deposit excess inventory items into categorized chests."""
+        status = await self.status()
+        plan = self._plan_stash_moves(
+            status,
+            categories=categories,
+            keep_cobble=keep_cobble,
+            keep_food_points=keep_food_points,
+            keep_torches=keep_torches,
+        )
+        if not plan:
+            return {
+                "skill": "stash_items",
+                "dry_run": bool(dry_run),
+                "stashed_total": 0,
+                "by_category": {},
+                "chests_used": 0,
+                "goal_outcome": "fulfilled",
+            }
+        if dry_run:
+            return {
+                "skill": "stash_items",
+                "dry_run": True,
+                "planned_by_category": plan,
+                "planned_total": sum(m["count"] for moves in plan.values() for m in moves),
+                "goal_outcome": "fulfilled",
+            }
+
+        memory = getattr(self.plugin, "memory", None)
+        scope = None
+        if memory is not None and hasattr(self.plugin, "_memory_scope"):
+            try:
+                scope = self.plugin._memory_scope(status)
+            except Exception:
+                scope = None
+
+        # Scan nearby containers once as candidates.
+        data = await self._call(
+            "scan_blocks",
+            {"radius": max(4, min(16, int(radius))), "limit": 16, "block": CONTAINER_BLOCKS_QUERY},
+            timeout=10,
+        )
+        scanned = [row for row in (data.get("blocks") or []) if isinstance(row, dict)]
+        scanned.sort(key=lambda r: _num(r.get("distance"), 999))
+
+        assigned_coords: dict[str, tuple[int, int, int]] = {}
+        used_coords: set[tuple[int, int, int]] = set()
+        if memory is not None and scope is not None:
+            for cat in plan:
+                try:
+                    places = memory.list_places(**scope, kind="storage_chest", limit=16) or []
+                    for place in places:
+                        if str(place.get("name") or "").strip().lower() == f"chest_{cat}":
+                            pos = (int(place["x"]), int(place["y"]), int(place["z"]))
+                            assigned_coords[cat] = pos
+                            used_coords.add(pos)
+                            break
+                except Exception:
+                    pass
+
+        for cat in plan:
+            if cat in assigned_coords:
+                continue
+            chosen = None
+            for row in scanned:
+                pos = (int(row["x"]), int(row["y"]), int(row["z"]))
+                if pos not in used_coords:
+                    chosen = pos
+                    break
+            if chosen is None and scanned:
+                chosen = (int(scanned[0]["x"]), int(scanned[0]["y"]), int(scanned[0]["z"]))
+            if chosen is not None:
+                assigned_coords[cat] = chosen
+                used_coords.add(chosen)
+                if memory is not None and scope is not None:
+                    try:
+                        memory.remember_place(
+                            **scope,
+                            kind="storage_chest",
+                            name=f"chest_{cat}",
+                            x=chosen[0],
+                            y=chosen[1],
+                            z=chosen[2],
+                            note=f"semantic storage chest for {cat}",
+                        )
+                    except Exception:
+                        pass
+
+        if not assigned_coords:
+            raise SkillError("附近没有找到可用的收纳箱子")
+
+        stashed_total = 0
+        by_category: dict[str, int] = {}
+        errors = []
+        for cat, moves in plan.items():
+            pos = assigned_coords.get(cat)
+            if pos is None:
+                continue
+            try:
+                res = await self.transfer_many(
+                    moves[:32],
+                    direction="to_container",
+                    x=pos[0],
+                    y=pos[1],
+                    z=pos[2],
+                    close=True,
+                )
+                moved = int(res.get("moved", 0) or 0)
+                stashed_total += moved
+                by_category[cat] = moved
+                self._mark("stash_items", f"stashed_{cat}", stashed_total, sum(m["count"] for ms in plan.values() for m in ms), {"category": cat})
+            except Exception as exc:
+                errors.append({"category": cat, "error": str(exc)})
+
+        planned_total = sum(m["count"] for ms in plan.values() for m in ms)
+        return {
+            "skill": "stash_items",
+            "stashed_total": stashed_total,
+            "planned_total": planned_total,
+            "by_category": by_category,
+            "chests_used": len(set(assigned_coords.values())),
+            "errors": errors,
+            "goal_outcome": "fulfilled" if stashed_total > 0 and not errors else ("partial" if stashed_total > 0 else "unmet"),
+        }
 
     # ------------------------------------------------------------------- build

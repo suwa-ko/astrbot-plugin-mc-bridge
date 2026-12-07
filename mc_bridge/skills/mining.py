@@ -1229,4 +1229,84 @@ class MiningAndNavMixin:
             raise tunnel_error
         raise SkillError("回家失败：目标太远且无法直接到达")
 
+    async def mine_ore_loop(
+        self,
+        resource="diamond",
+        count=32,
+        max_cycles=4,
+        max_seconds=1800,
+        stash_at_home=True,
+        resupply_between_cycles=True,
+        return_home=True,
+    ):
+        """L2: Multi-cycle autonomous mining loop (mine -> return_home -> stash -> resupply -> repeat)."""
+        target = max(1, min(256, int(count)))
+        cycles_limit = max(1, min(8, int(max_cycles)))
+        deadline = time.monotonic() + max(60, min(3600, int(max_seconds)))
+        total_collected = 0
+        total_stashed = 0
+        returned_home = False
+        cycle_reports = []
+
+        for cycle in range(1, cycles_limit + 1):
+            remaining = target - total_collected
+            remaining_sec = int(deadline - time.monotonic())
+            if remaining <= 0 or remaining_sec < 30:
+                break
+            self._mark("mine_ore_loop", f"cycle_{cycle}_mining", total_collected, target, {"cycle": cycle})
+            cycle_res = await self.mine_ore(
+                resource=resource,
+                count=remaining,
+                max_seconds=min(600, remaining_sec),
+                return_home=False,
+            )
+            gained = int(cycle_res.get("collected", 0) or 0)
+            total_collected += gained
+            report = {"cycle": cycle, "collected": gained, "total_collected": total_collected}
+
+            need_home = bool(return_home) or (total_collected < target and cycle < cycles_limit)
+            if need_home:
+                try:
+                    await self.return_home(reach=3.5)
+                    returned_home = True
+                    report["returned_home"] = True
+                except Exception as exc:
+                    report["returned_home"] = False
+                    report["return_home_error"] = str(exc)
+                    cycle_reports.append(report)
+                    break
+
+            if stash_at_home and returned_home:
+                try:
+                    stash_res = await self.stash_items(keep_cobble=64, keep_torches=16)
+                    stashed = int(stash_res.get("stashed_total", 0) or 0)
+                    total_stashed += stashed
+                    report["stashed"] = stashed
+                except Exception as exc:
+                    report["stash_note"] = str(exc)
+
+            if total_collected < target and cycle < cycles_limit and resupply_between_cycles and time.monotonic() < deadline - 30:
+                try:
+                    await self.resupply(food_points=24, torches=16)
+                    report["resupplied"] = True
+                except Exception as exc:
+                    report["resupply_note"] = str(exc)
+
+            cycle_reports.append(report)
+            if gained <= 0:
+                break
+
+        outcome = "fulfilled" if total_collected >= target else ("partial" if total_collected > 0 else "unmet")
+        return {
+            "skill": "mine_ore_loop",
+            "resource": resource,
+            "requested": target,
+            "collected": total_collected,
+            "stashed": total_stashed,
+            "cycles_completed": len(cycle_reports),
+            "returned_home": returned_home,
+            "cycle_reports": cycle_reports,
+            "goal_outcome": outcome,
+        }
+
     # ---------------------------------------------------------------- resupply
